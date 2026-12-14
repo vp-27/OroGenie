@@ -1,4 +1,5 @@
 import logging
+import math
 import yfinance as yf
 from flask_socketio import SocketIO
 import time
@@ -17,14 +18,19 @@ class StockScraper:
         self._cache_ttl = 60  # Cache prices for 60 seconds
 
     def get_stock_price(self, ticker):
-        """Get the current stock price for a given ticker using yfinance."""
+        quote = self.get_stock_quote(ticker, include_previous_close=False)
+        return quote["price"] if quote else None
+
+    def get_stock_quote(self, ticker, *, include_previous_close=True):
+        """Get a cached price and, when requested, its prior regular-session close."""
         ticker = ticker.upper()
-        
-        # Check cache first
+
         cache_entry = self._cache.get(ticker)
         if cache_entry and (time.time() - cache_entry['timestamp']) < self._cache_ttl:
+            if include_previous_close and 'previous_close' not in cache_entry:
+                cache_entry['previous_close'] = self._previous_close(yf.Ticker(ticker))
             logger.info(f"Returning cached price for {ticker}: {cache_entry['price']}")
-            return cache_entry['price']
+            return cache_entry
         
         try:
             stock = yf.Ticker(ticker)
@@ -58,19 +64,29 @@ class StockScraper:
             
             if price is not None:
                 price_str = f"{float(price):.2f}"
-                # Update cache
-                self._cache[ticker] = {
+                quote = {
                     'price': price_str,
                     'timestamp': time.time()
                 }
+                if include_previous_close:
+                    quote['previous_close'] = self._previous_close(stock)
+                self._cache[ticker] = quote
                 logger.info(f"Fetched price for {ticker}: {price_str}")
-                return price_str
+                return quote
             else:
                 logger.warning(f"Could not fetch price for {ticker}")
                 return None
                 
         except Exception as e:
             logger.error(f"Error fetching price for {ticker}: {e}")
+            return None
+
+    @staticmethod
+    def _previous_close(stock):
+        try:
+            close = float(stock.fast_info.get('regularMarketPreviousClose'))
+            return close if math.isfinite(close) and close > 0 else None
+        except Exception:
             return None
 
     def run(self):

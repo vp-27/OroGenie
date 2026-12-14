@@ -2,5 +2,13 @@
 
 /* Basic styling for the App component */
 .App {
+    min-height: 100vh;
     text-align: center;
+    color-scheme: light;
+}
+
+.App[data-theme="dark"] {
+    background: #101010;
+    color: #f2f2f2;
+    color-scheme: dark;
 }

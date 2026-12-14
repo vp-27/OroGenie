@@ -1,645 +1,317 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import axios from '../api/axios';
-import { Search, Moon, Sun, Edit, LogOut, ChartSpline, ChartCandlestick } from 'lucide-react';
-// LineChart
-import TradingViewWidget from './TradingViewWidget';
-import '../styles/dashboard.css';
-// import { TypeAnimation } from 'react-type-animation';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { ChartCandlestick, ChartSpline } from 'lucide-react';
 import CodeMirror from '@uiw/react-codemirror';
 import { python } from '@codemirror/lang-python';
 import { oneDark } from '@codemirror/theme-one-dark';
-import io from 'socket.io-client';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import { io } from 'socket.io-client';
+import axios from '../api/axios';
+import AccountSettings from './AccountSettings';
+import PortfolioChart, { ChartViewToggle, formatMoney, withCurrentPortfolioValue } from './PortfolioChart';
+import PortfolioSummary from './PortfolioSummary';
+import MarketMovers from './MarketMovers';
+import SmartBar, { PaperOrder, QuoteDayChange, useStockSearch } from './SmartBar';
+import TradingViewWidget from './TradingViewWidget';
 import TransactionLog from './TransactionLog';
+import WorkspaceGreeting from './WorkspaceGreeting';
+import { movementTone, quoteDayChange, rangeChange } from '../utils/marketMovement';
+import '../styles/dashboard.css';
 
-let backendUrl = process.env.REACT_APP_BACKEND_URL || 'http://127.0.0.1:5001/';
-if (backendUrl && !backendUrl.startsWith('http')) {
-  backendUrl = `https://${backendUrl}`;
+const pythonExtensions = [python()];
+const dateLabel = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
+const snapshotLabel = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+
+function formatPrice(value) {
+  return value == null ? '—' : formatMoney(value);
 }
-const socket = io(backendUrl);
 
-const Dashboard = () => {
-  const [userData, setUserData] = useState(null);
-  const [darkMode, setDarkMode] = useState(false);
-  const [editMode, setEditMode] = useState(false);
-  const [currentStock, setCurrentStock] = useState({ symbol: '', name: '', price: '', shares: 0 });
-  const [searchTerm, setSearchTerm] = useState('');
-  const [topGainers, setTopGainers] = useState([]);
-  const [topLosers, setTopLosers] = useState([]);
-  const [tickers, setTickers] = useState([]); // New state for tickers
-  const [filteredTickers, setFilteredTickers] = useState([]);
-  const [gainersPrices, setGainersPrices] = useState({});
-  const [losersPrices, setLosersPrices] = useState({});
-  const [code, setCode] = useState('');
-  const [showChart, setShowChart] = useState(true);
-  const [chartType, setChartType] = useState('simple');
-  const [isSearching, setIsSearching] = useState(false);
-  const [searchError, setSearchError] = useState('');
+function chartPoints(history) {
+  return history.map(item => {
+    const date = new Date(item.timestamp);
+    return { label: dateLabel.format(date), detail: `${snapshotLabel.format(date)} · Trade-time estimate`, value: Number(item.value) };
+  });
+}
 
-  // Paper Trading States
-  const [tradeType, setTradeType] = useState('market'); // 'market' or 'limit'
-  const [sharesToTrade, setSharesToTrade] = useState(0);
-  const [limitPrice, setLimitPrice] = useState('');
-
-  const [portfolioValue, setPortfolioValue] = useState(0);
-  const [portfolioHistory, setPortfolioHistory] = useState([]);
-
-  const [investedCash, setInvestedCash] = useState(0);
-  const [showPortfolioChart, setShowPortfolioChart] = useState(false);
-
-  const [scrollPosition, setScrollPosition] = useState(0);
-
-
+export default function Dashboard({ darkMode, appearance, onAppearanceChange }) {
   const navigate = useNavigate();
-
-  const fetchUserData = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get('/user-data', {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setUserData(response.data);
-    } catch (error) {
-      console.error('Error fetching user data', error);
-    }
-  };
-
-  const fetchPortfolioValueHistory = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get('/portfolio-value-history', {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setPortfolioHistory(response.data.portfolio_history.map(item => ({
-        ...item,
-        timestamp: new Date(item.timestamp).toLocaleString(),
-        value: parseFloat(item.value.toFixed(2))
-      })));
-    } catch (error) {
-      console.error('Error fetching portfolio value history', error);
-    }
-  };
-
-  const fetchPortfolio = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get('/user-portfolio', {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setUserData(prevData => ({
-        ...prevData,
-        portfolio: response.data.portfolio,
-        portfolio_value: response.data.portfolio_value,
-        uninvested_cash: response.data.uninvested_cash,
-        invested_cash: response.data.invested_cash
-      }));
-      setInvestedCash(response.data.invested_cash);
-    } catch (error) {
-      console.error('Error fetching portfolio data', error);
-    }
-  };
-
-  useEffect(() => {
-    fetchUserData();
-    fetchPortfolioValueHistory();
-    fetchPortfolio();
-
-    const fetchTopGainers = async () => {
-      try {
-        const response = await axios.get('/top-gainers');
-        const gainersData = response.data.data.map(stock => ({
-          symbol: stock.ticker.disSymbol,
-          price: stock.values.price,
-          change: stock.values.changeRatio,
-        }));
-        setTopGainers(gainersData);
-      } catch (error) {
-        console.error('Error fetching top gainers', error);
-      }
-    };
-
-    const fetchTopLosers = async () => {
-      try {
-        const response = await axios.get('/top-losers');
-        const losersData = response.data.data.map(stock => ({
-          symbol: stock.ticker.disSymbol,
-          price: stock.values.price,
-          change: stock.values.changeRatio,
-        }));
-        setTopLosers(losersData);
-      } catch (error) {
-        console.error('Error fetching top losers', error);
-      }
-    };
-
-    const fetchTickers = async () => {
-      try {
-        const response = await axios.get('/fetch-tickers');
-        const tickersData = Object.values(response.data).map(item => ({
-          symbol: item.ticker,
-          name: item.title
-        }));
-        setTickers(tickersData);
-      } catch (error) {
-        console.error('Error fetching tickers', error);
-      }
-    };
-    fetchTopGainers();
-    fetchTopLosers();
-    fetchTickers();
-
-    socket.on('stock_update', (data) => {
-      if (data.ticker === currentStock.symbol) {
-        setCurrentStock((prevStock) => ({ ...prevStock, price: data.price }));
-      }
-    });
-
-    return () => {
-      socket.off('stock_update');
-    };
-  }, [currentStock.symbol]);
-
-  const handleLogout = () => {
-    localStorage.removeItem('token');
-    navigate('/login');
-  };
-
-  const toggleDarkMode = () => setDarkMode(!darkMode);
-  const toggleEditMode = () => setEditMode(!editMode);
-
-  const handleScroll = useCallback(() => {
-    // Use requestAnimationFrame for smooth updates
-    window.requestAnimationFrame(() => {
-      setScrollPosition(window.scrollY);
-    });
-  }, []);
-
-  useEffect(() => {
-    window.addEventListener('scroll', handleScroll, { passive: true });
-
-    return () => {
-      window.removeEventListener('scroll', handleScroll);
-    };
-  }, [handleScroll]);
-
-
-  const handleSearch = async (e, ticker = null) => {
-    setShowPortfolioChart(false);
-    setShowChart(true);
-    e?.preventDefault();
-    const searchTicker = ticker || searchTerm.trim().toUpperCase();
-
-    // Only validate if ticker is not passed (i.e., search bar is used)
-    if (!ticker) {
-      const isValidTicker = filteredTickers.some(t => t.symbol.toUpperCase() === searchTicker);
-
-      if (!isValidTicker && searchTicker.length > 0) {
-        // Trigger the invalid effect
-        const inputElement = document.querySelector('.sticky-bar input');
-        if (inputElement) {
-          inputElement.classList.add('invalid');
-          setTimeout(() => {
-            inputElement.classList.remove('invalid');
-          }, 1000);
-        }
-        return;
-      }
-    }
-
-    setIsSearching(true);
-    setSearchError('');
-
-    try {
-      const response = await axios.post('/get-stock-price', { ticker: searchTicker });
-      if (response.data.price) {
-        const newStock = {
-          symbol: searchTicker,
-          name: searchTicker,
-          price: response.data.price,
-          shares: 0
-        };
-        setCurrentStock(newStock);
-        setShowChart(true);
-
-        // Update stock tile prices
-        if (topGainers.some(stock => stock.symbol === searchTicker)) {
-          setGainersPrices(prev => ({
-            ...prev,
-            [searchTicker]: response.data.price
-          }));
-        }
-        if (topLosers.some(stock => stock.symbol === searchTicker)) {
-          setLosersPrices(prev => ({
-            ...prev,
-            [searchTicker]: response.data.price
-          }));
-        }
-      } else {
-        setSearchError('Stock price not found');
-        console.error('Stock price not found');
-      }
-    } catch (error) {
-      setSearchError('Could not fetch stock price');
-      console.error('Error fetching stock price:', error);
-    } finally {
-      setIsSearching(false);
-    }
-  };
-
-  const toggleChartType = () => {
-    setChartType(prev => prev === 'simple' ? 'advanced' : 'simple');
-  };
-
-  const handlePortfolioBarClick = () => {
-    setShowPortfolioChart(true);
-    setShowChart(false);
-  };
-
-  const handleInputChange = (e) => {
-    const value = e.target.value;
-    setSearchTerm(value);
-
-    if (value.length > 1) {
-      const filtered = tickers.filter(ticker =>
-        ticker.symbol.toLowerCase().includes(value.toLowerCase()) ||
-        ticker.name.toLowerCase().includes(value.toLowerCase())
-      );
-      setFilteredTickers(filtered);
-    } else {
-      setFilteredTickers([]);
-    }
-  };
-
-  const handleSuggestionClick = (ticker) => {
-    setSearchTerm(ticker.symbol);
-    handleSearch(null, ticker.symbol);
-    setFilteredTickers([]);
-  };
-
-  const handleTrade = async (e) => {
-    e.preventDefault();
-
-    const token = localStorage.getItem('token');
-    if (!token) {
-      console.error('No token found');
-      return;
-    }
-
-    const tradeData = {
-      symbol: currentStock.symbol,
-      shares: parseInt(sharesToTrade),
-      tradeType: e.nativeEvent.submitter.className, // 'buy' or 'sell'
-      orderType: tradeType, // 'market' or 'limit'
-      limitPrice: limitPrice ? parseFloat(limitPrice) : null,
-    };
-
-    try {
-      const response = await axios.post('/execute-trade', tradeData, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-
-      if (response.data.success) {
-        console.log('Trade successful!');
-        console.log('Server response:', response.data);
-
-        setPortfolioValue(response.data.portfolio_value);
-        setUserData(prevData => ({
-          ...prevData,
-          portfolio: response.data.portfolio,
-          portfolio_value: response.data.portfolio_value,
-          uninvested_cash: response.data.uninvested_cash
-        }));
-        setInvestedCash(response.data.invested_cash);
-
-        // Update the current stock data
-        setCurrentStock(prevStock => ({
-          ...prevStock,
-          shares: response.data.portfolio.find(stock => stock.symbol === currentStock.symbol)?.quantity || 0
-        }));
-
-        // Clear the trade form
-        setSharesToTrade(0);
-        setLimitPrice('');
-
-        // Fetch updated portfolio value history
-        fetchPortfolioValueHistory();
-      } else {
-        console.error('Trade failed:', response.data.message);
-      }
-    } catch (error) {
-      console.error('Error executing trade:', error);
-    }
-  };
-
-  const getGreeting = () => {
-    const currentHour = new Date().getHours();
-    let greeting = '';
-
-    if (currentHour >= 5 && currentHour < 12) {
-      greeting = 'Good morning, ';
-    } else if (currentHour >= 12 && currentHour < 18) {
-      greeting = 'Good afternoon, ';
-    } else {
-      greeting = 'Good evening, ';
-    }
-
-    return greeting;
-  };
-
+  const token = localStorage.getItem('token');
+  const [account, setAccount] = useState(null);
+  const [portfolio, setPortfolio] = useState(null);
+  const [portfolioStatus, setPortfolioStatus] = useState('Loading holdings…');
+  const [history, setHistory] = useState([]);
+  const [historyStatus, setHistoryStatus] = useState('Loading portfolio history…');
+  const [transactions, setTransactions] = useState([]);
+  const [activityStatus, setActivityStatus] = useState('Loading activity…');
+  const [stock, setStock] = useState(null);
+  const [chart, setChart] = useState('portfolio');
+  const [chartType, setChartType] = useState('simple');
+  const [order, setOrder] = useState({ type: 'market', shares: '', limit: '' });
+  const [orderFeedback, setOrderFeedback] = useState('');
+  const [orderError, setOrderError] = useState(false);
+  const [isTrading, setIsTrading] = useState(false);
+  const tradePending = useRef(false);
+  const [isResetting, setIsResetting] = useState(false);
+  const resetPending = useRef(false);
+  const [tradeVersion, setTradeVersion] = useState(0);
   const [aiInput, setAiInput] = useState('');
   const [aiResponse, setAiResponse] = useState('');
   const [isAiLoading, setIsAiLoading] = useState(false);
+  const [code, setCode] = useState('');
 
-  const handleAiSubmit = async (e) => {
-    e.preventDefault();
-    setIsAiLoading(true);
+  useEffect(() => {
+    const request = new AbortController();
+    const config = { headers: { Authorization: `Bearer ${token}` }, signal: request.signal };
+    axios.get('/user-data', config).then(response => setAccount(response.data)).catch(error => {
+      if ([401, 422].includes(error.response?.status)) {
+        localStorage.removeItem('token');
+        navigate('/login', { replace: true });
+      } else if (!request.signal.aborted) {
+        setAccount({});
+      }
+    });
+    axios.get('/user-portfolio', config).then(response => {
+      setPortfolio(current => current ?? response.data);
+      setPortfolioStatus('Search for a stock and place a paper buy to add a holding.');
+    }).catch(() => {
+      if (!request.signal.aborted) setPortfolioStatus('Holdings are temporarily unavailable.');
+    });
+    return () => request.abort();
+  }, [token, navigate]);
+
+  useEffect(() => {
+    const request = new AbortController();
+    const config = { headers: { Authorization: `Bearer ${token}` }, signal: request.signal };
+    axios.get('/portfolio-value-history', config).then(({ data }) => {
+      if (request.signal.aborted || resetPending.current) return;
+      setHistory(chartPoints(data.portfolio_history));
+      setHistoryStatus('Your performance chart will appear as portfolio history is recorded.');
+    }).catch(() => {
+      if (!request.signal.aborted && !resetPending.current) setHistoryStatus('Portfolio history is temporarily unavailable.');
+    });
+    axios.get('/user-transactions', config).then(({ data }) => {
+      if (request.signal.aborted || resetPending.current) return;
+      setTransactions(data.transactions);
+      setActivityStatus('');
+    }).catch(() => {
+      if (!request.signal.aborted && !resetPending.current) setActivityStatus('Recent activity is temporarily unavailable.');
+    });
+    return () => request.abort();
+  }, [token, tradeVersion]);
+
+  useEffect(() => {
+    const socket = io(axios.defaults.baseURL);
+    socket.on('stock_update', ({ ticker, price }) => {
+      setStock(current => current?.symbol === ticker ? { ...current, price } : current);
+    });
+    return () => socket.disconnect();
+  }, []);
+
+  const search = useStockSearch((quote) => {
+    setStock(quote);
+    setChart('stock');
+    setOrderFeedback('');
+  });
+
+  const lookUpFromRow = (symbol) => {
+    search.lookup(symbol);
+    search.field.current?.focus();
+  };
+
+  const handleTrade = async (event) => {
+    event.preventDefault();
+    if (!stock || tradePending.current || resetPending.current) return;
+    const side = event.nativeEvent.submitter?.value || 'buy';
+    const config = { headers: { Authorization: `Bearer ${token}` } };
+    tradePending.current = true;
+    setIsTrading(true);
+    setOrderFeedback('');
+    setOrderError(false);
+
     try {
-      const response = await axios.post('/ai-assistant', { input: (aiInput + ". Maximum 5 sentences. If ever asked to introduce yourself, introduce yourself as OroGenie AI.") }, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
-      setAiResponse(response.data.response);
+      const { data } = await axios.post('/execute-trade', {
+        symbol: stock.symbol,
+        shares: Number(order.shares),
+        tradeType: side,
+        orderType: order.type,
+        limitPrice: order.type === 'limit' ? Number(order.limit) : null,
+      }, config);
+      if (!data.success) throw new Error(data.message);
+      setPortfolio(data);
+      setOrder(current => ({ ...current, shares: '', limit: '' }));
+      setOrderFeedback(`${side === 'buy' ? 'Bought' : 'Sold'} ${order.shares} ${stock.symbol} ${Number(order.shares) === 1 ? 'share' : 'shares'}.`);
+      setTradeVersion(version => version + 1);
     } catch (error) {
-      console.error('Error fetching AI response:', error);
-      setAiResponse('Sorry, there was an error processing your request.');
+      setOrderError(true);
+      setOrderFeedback(error.response?.data?.message || 'We couldn’t confirm the order. Check recent activity before trying again.');
+      setTradeVersion(version => version + 1);
+    } finally {
+      tradePending.current = false;
+      setIsTrading(false);
+    }
+  };
+
+  const resetPortfolio = async () => {
+    if (tradePending.current || resetPending.current) throw new Error('Another portfolio action is pending');
+    resetPending.current = true;
+    setIsResetting(true);
+    try {
+      const { data } = await axios.post('/reset-paper-portfolio', null, { headers: { Authorization: `Bearer ${token}` } });
+      setPortfolio(data);
+      setHistory(chartPoints(data.portfolio_history));
+      setTransactions([]);
+      setPortfolioStatus('Search for a stock and place a paper buy to add a holding.');
+      setActivityStatus('');
+      setStock(null);
+      setChart('portfolio');
+      setOrder({ type: 'market', shares: '', limit: '' });
+      search.clear();
+      setOrderError(false);
+      setOrderFeedback('Paper portfolio reset.');
+    } finally {
+      resetPending.current = false;
+      setIsResetting(false);
+      setTradeVersion(version => version + 1);
+    }
+  };
+
+  const handleAiSubmit = async (event) => {
+    event.preventDefault();
+    if (!aiInput.trim()) return;
+    setIsAiLoading(true);
+    setAiResponse('');
+    try {
+      const { data } = await axios.post('/ai-assistant', {
+        input: `${aiInput}. Maximum 5 sentences. If asked to introduce yourself, introduce yourself as OroGenie AI.`,
+      }, { headers: { Authorization: `Bearer ${token}` } });
+      setAiResponse(data.response);
+    } catch {
+      setAiResponse('The assistant is temporarily unavailable. Try again later.');
     } finally {
       setIsAiLoading(false);
     }
   };
 
-
+  const positions = portfolio?.portfolio || [];
+  const selectedHolding = positions.find(item => item.symbol === stock?.symbol);
+  const canTrade = Boolean(stock) && !search.pending && !isTrading && !isResetting;
+  const showFirstTradePrompt = portfolio && !stock && positions.length === 0 && activityStatus === '' && transactions.length === 0;
+  const portfolioValue = portfolio?.portfolio_value ?? account?.portfolio_value;
+  const chartHistory = useMemo(() => withCurrentPortfolioValue(history, portfolioValue), [history, portfolioValue]);
+  const portfolioMove = rangeChange(chartHistory);
+  const stockMove = quoteDayChange(stock);
+  const movement = chart === 'stock' ? stockMove : portfolioMove;
 
   return (
-    <div className={`dashboard ${darkMode ? 'dark' : ''}`}>
-      <nav className="navBar">
-        <h1><Link to="/dashboard">OroGenie</Link></h1>
-        <div className="nav-buttons">
-          <button onClick={toggleDarkMode}>
-            {darkMode ? <Sun size={20} /> : <Moon size={20} />}
-          </button>
-          <button onClick={toggleEditMode}>
-            <Edit size={20} />
-          </button>
-          <button onClick={handleLogout}>
-            <LogOut size={20} /> Logout
-          </button>
-        </div>
-      </nav>
+    <div className={`og-workspace ${darkMode ? 'og-workspace--dark' : ''}`}>
+      <AccountSettings appearance={appearance} onAppearanceChange={onAppearanceChange} onReset={resetPortfolio}
+        onLogOut={() => { localStorage.removeItem('token'); navigate('/login'); }} resetting={isResetting} trading={isTrading} />
 
-      <h1 className="greeting">
-        {getGreeting() + userData?.first_name}
-        <span id='cool-dot'>.</span>
-      </h1>
+      <main className="og-frame og-workspace-main">
+        <WorkspaceGreeting name={account?.first_name || undefined} pending={!account}
+          prompt={showFirstTradePrompt ? 'Find a stock in the smart bar.' : undefined} />
 
-      <div style={{ transform: `translateY(${-scrollPosition * 0.5}px)`, transition: 'transform 0.3s ease-out' }}>
-        <div className="main-content">
-          <div className="chart-info-container">
-            <div className="chart-container">
-              {(!currentStock || showPortfolioChart) ? (
-                <div className="portfolio-chart">
-                  <div className="section-header">Portfolio: ${(userData?.portfolio_value || 0).toFixed(2)}</div>
-                  <ResponsiveContainer width="100%" height={300}>
-                    <LineChart data={portfolioHistory}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="timestamp" />
-                      <YAxis />
-                      <Tooltip />
-                      <Legend />
-                      <Line type="monotone" dataKey="value" stroke="#8884d8" />
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
-              ) : (
+        <div className="og-workspace-content">
+          <div className="og-workspace-grid og-workspace-tray" data-performance={movementTone(movement)}>
+            <section className="og-panel og-portfolio-panel" aria-labelledby="account-chart-title">
+              {chart === 'stock' && stock ? (
                 <>
-                  <div className="section-header">
-                    <span>{currentStock.name}</span>
-                    <span>${currentStock.price}</span>
-                    <button onClick={toggleChartType} className="chart-toggle-btn">
-                      {chartType === 'simple' ? (
-                        <ChartCandlestick size={20} />
-                      ) : (
-                        <ChartSpline size={20} />
-                      )}
-                    </button>
-                  </div>
-                  {showChart && (
-                    <div className="stock-chart">
-                      <TradingViewWidget
-                        symbol={currentStock.symbol}
-                        darkMode={darkMode}
-                        chartType={chartType}
-                      />
+                  <div className="og-panel-heading">
+                    <div>
+                      <h2 id="account-chart-title">{stock.symbol}</h2>
+                      <p>{formatMoney(stock.price)}</p>
                     </div>
-                  )}
+                    <div className="og-chart-actions">
+                      <ChartViewToggle view={chart} onChange={setChart} />
+                      <button className="og-control" type="button"
+                        aria-label={chartType === 'simple' ? 'Switch to candlestick chart' : 'Switch to line chart'}
+                        onClick={() => setChartType(type => type === 'simple' ? 'advanced' : 'simple')}>
+                        {chartType === 'simple' ? <ChartCandlestick size={17} aria-hidden="true" /> : <ChartSpline size={17} aria-hidden="true" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="og-stock-chart"><TradingViewWidget symbol={stock.symbol} darkMode={darkMode} chartType={chartType} /></div>
                 </>
+              ) : (
+                <PortfolioChart data={chartHistory} label="Historical paper portfolio value" headingId="account-chart-title"
+                  currentValue={portfolioValue} description="Current paper portfolio value" emptyMessage={historyStatus}
+                  currentEstimated={positions.some(item => item.quote_is_estimated)}
+                  actions={stock && <div className="og-chart-actions"><ChartViewToggle view={chart} onChange={setChart} /></div>} />
               )}
-            </div>
-            <div className="info-container">
-              <div className="section-header">Stock Information</div>
-              <div className="stock-details">
-                {isSearching ? (
-                  <div className="stock-loading">
-                    <div className="chart-loading-spinner"></div>
-                    <span>Loading...</span>
-                  </div>
-                ) : searchError ? (
-                  <div className="stock-error">
-                    <span>{searchError}</span>
-                  </div>
-                ) : currentStock?.symbol ? (
-                  <>
-                    <p><strong>Symbol:</strong> {currentStock.symbol}</p>
-                    <p><strong>Price:</strong> ${currentStock.price}</p>
-                  </>
-                ) : (
-                  <p className="stock-placeholder">Search for a stock to see details</p>
-                )}
-              </div>
-            </div>
+            </section>
+
+            <section className="og-panel og-quote-panel" data-performance={movementTone(stockMove)} aria-labelledby="account-quote-title">
+              <div className="og-panel-heading"><h2 id="account-quote-title">Stock information</h2></div>
+              {stock ? (
+                <div className="og-quote-details">
+                  <p>{stock.name || stock.symbol}</p>
+                  <strong>{formatMoney(stock.price)}</strong>
+                  <dl className="og-quote-data">
+                    <div><dt>Symbol</dt><dd>{stock.symbol}</dd></div>
+                    <div><dt>Shares held</dt><dd>{selectedHolding?.quantity || 0}</dd></div>
+                    <QuoteDayChange change={stockMove} />
+                  </dl>
+                </div>
+              ) : <p className="og-empty">Search for a stock in the smart bar to see its latest quote here.</p>}
+            </section>
+
+            <section className="og-panel og-holdings-panel" data-performance={movementTone(portfolioMove)} aria-labelledby="account-holdings-title">
+              <div className="og-panel-heading"><h2 id="account-holdings-title">Holdings</h2></div>
+              <PortfolioSummary value={portfolioValue} cash={portfolio?.uninvested_cash}
+                investedLabel="Holdings value" investedValue={portfolio?.holdings_value} />
+              {positions.length ? (
+                <div className="og-table-wrap">
+                  <table className="og-table" aria-label="Paper holdings">
+                    <thead><tr><th scope="col">Stock</th><th scope="col">Shares</th><th scope="col">Price</th><th scope="col">Value</th><th scope="col">Gain / loss</th></tr></thead>
+                    <tbody>
+                      {positions.map(item => {
+                        const gain = (item.current_price - item.purchase_price) * item.quantity;
+                        return (
+                          <tr key={item.symbol}>
+                            <td><button className="og-symbol" onClick={() => lookUpFromRow(item.symbol)}>{item.symbol}</button></td>
+                            <td>{item.quantity}</td>
+                            <td title={item.quote_is_estimated ? 'Quote unavailable. Using average purchase price.' : undefined}>
+                              {item.quote_is_estimated && '≈'}{formatPrice(item.current_price)}
+                            </td>
+                            <td>{item.quote_is_estimated && '≈'}{formatMoney(item.current_price * item.quantity)}</td>
+                            <td className={gain > 0 ? 'og-up' : gain < 0 ? 'og-down' : undefined}>
+                              {item.quote_is_estimated ? '—' : `${gain > 0 ? '+' : ''}${formatMoney(gain)}`}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : <p className="og-empty">{portfolioStatus}</p>}
+            </section>
+            <TransactionLog transactions={transactions} status={activityStatus} />
           </div>
 
-          <div className="portfolioBar-transaction-container">
-            <div className="portfolio-bar" onClick={handlePortfolioBarClick}>
-              <div className="section-header">
-                Portfolio: ${(portfolioValue || 0).toFixed(2)}
-                <br />
-                Uninvested Cash: ${(userData?.uninvested_cash || 0).toFixed(2)}
-                <br />
-                Invested Cash: ${investedCash.toFixed(2)}
-              </div>
-              <div className="stock-tiles-wrapper">
-                {userData?.portfolio?.map(stock => (
-                  <div
-                    key={stock.symbol}
-                    className="stock-tile"
-                    data-symbol={stock.symbol}
-                    data-change={stock.quantity * stock.current_price - stock.quantity * stock.purchase_price > 0 ? "positive" : stock.quantity * stock.current_price - stock.quantity * stock.purchase_price < 0 ? "negative" : ""}
-                    onClick={() => handleSearch(null, stock.symbol)}
-                  >
-                    <p>{stock.symbol}</p>
-                    <p>{stock.quantity} shares</p>
-                    <p>Current Price: ${stock.current_price}</p>
-                    <p>Total Value: ${(stock.quantity * stock.current_price).toFixed(2)}</p>
-                    <p>Total Gain: ${((stock.quantity * stock.current_price) - (stock.quantity * stock.purchase_price)).toFixed(2)}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-            <TransactionLog />
+          <MarketMovers onSelect={lookUpFromRow} />
+
+          <div className="og-workspace-grid og-market-grid">
+            <section className="og-panel" aria-labelledby="assistant-title">
+              <div className="og-panel-heading"><h2 id="assistant-title">OroGenie AI</h2></div>
+              <form className="og-assistant-form" onSubmit={handleAiSubmit}>
+                <input aria-label="Question for OroGenie AI" placeholder="Ask OroGenie" value={aiInput}
+                  onChange={event => setAiInput(event.target.value)} required disabled={isAiLoading} />
+                <button className="og-button og-button--gold" type="submit" disabled={isAiLoading}>Ask</button>
+              </form>
+              {(aiResponse || isAiLoading) && <p className="og-empty" role="status">{isAiLoading ? 'Getting a response…' : aiResponse}</p>}
+            </section>
+            <details className="og-panel og-code">
+              <summary>Algorithmic trading <span>Coming soon</span></summary>
+              <CodeMirror value={code} height="150px" extensions={pythonExtensions} theme={darkMode ? oneDark : 'light'}
+                onChange={setCode} placeholder="Write your Python code here…" />
+            </details>
           </div>
         </div>
+      </main>
 
-        <div className="dashboard-grid">
-          <div className="tile top-gainers">
-            <div className="section-header">Top Gainers</div>
-            <div className="stock-tiles-container">
-              {topGainers.map(stock => (
-                <div
-                  key={stock.symbol}
-                  className="stock-tile"
-                  data-symbol={stock.symbol}
-                  data-change="positive"
-                  onClick={() => handleSearch(null, stock.symbol)}
-                >
-                  <p>{stock.symbol}</p>
-                  <p>${gainersPrices[stock.symbol] || stock.price}</p>
-                  <p>{stock.change}%</p>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="tile top-losers">
-            <div className="section-header">Top Losers</div>
-            <div className="stock-tiles-container">
-              {topLosers.map(stock => (
-                <div
-                  key={stock.symbol}
-                  className="stock-tile"
-                  data-symbol={stock.symbol}
-                  data-change="negative"
-                  onClick={() => handleSearch(null, stock.symbol)}
-                >
-                  <p>{stock.symbol}</p>
-                  <p>${losersPrices[stock.symbol] || stock.price}</p>
-                  <p>{stock.change}%</p>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="tile ai-assistant">
-            <div className="section-header">OroGenie AI </div>
-            {aiResponse && (
-              <div className="ai-response">
-                {/* <h4>AI Response:</h4> */}
-                <p>{aiResponse}</p>
-              </div>
-            )}
-            <form onSubmit={handleAiSubmit}>
-              <input
-                type="text"
-                value={aiInput}
-                onChange={(e) => setAiInput(e.target.value)}
-                placeholder="Ask OroGenie..."
-                disabled={isAiLoading}
-              />
-              <button type="submit" disabled={isAiLoading}>
-                {isAiLoading ? 'Processing...' : 'Ask'}
-              </button>
-            </form>
-          </div>
-
-          <div className="tile algo-trading" id='algo-trading'>
-            <div className="section-header">
-              Algorithmic Trading
-              <span className="coming-soon-badge">Coming Soon</span>
-            </div>
-            <CodeMirror
-              value={code}
-              height="150px"
-              extensions={[python()]}
-              theme={darkMode ? oneDark : 'none'}
-              onChange={(value) => setCode(value)}
-              placeholder="Write your Python code here..."
-            />
-            <button disabled>
-              Run Code
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div className="sticky-bar">
-        <div className="current-stock">
-          <p>{currentStock.symbol}</p>
-          {currentStock.price ? (
-            <span>${currentStock.price}</span>
-          ) : (
-            <span>{getGreeting() + userData?.first_name}</span>
-          )}
-          {/* <p>${currentStock.price}</p> */}
-        </div>
-
-        <form className="search-form" onSubmit={handleSearch}>
-          <input
-            type="text"
-            placeholder="Search for stocks, company names, or symbols..."
-            value={searchTerm}
-            onChange={handleInputChange}
-          />
-          <button type="submit">
-            <Search size={25} />
-          </button>
-          {filteredTickers.length > 0 && (
-            <div className="autocomplete-suggestions">
-              {filteredTickers.map(ticker => (
-                <div
-                  key={ticker.symbol}
-                  className="autocomplete-suggestion"
-                  onClick={() => handleSuggestionClick(ticker)}
-                >
-                  {ticker.symbol} - {ticker.name}
-                </div>
-              ))}
-            </div>
-          )}
-        </form>
-
-        <form className="trade-form" onSubmit={handleTrade}>
-          <div className="trade-options">
-            <select value={tradeType} onChange={(e) => setTradeType(e.target.value)}>
-              <option value="market">Market Order</option>
-              <option value="limit">Limit Order</option>
-            </select>
-
-            <input
-              type="number"
-              placeholder="Shares"
-              value={sharesToTrade}
-              onChange={(e) => setSharesToTrade(e.target.value)}
-              min="1"
-            />
-
-            {tradeType === 'limit' && (
-              <input
-                type="number"
-                placeholder="Limit Price"
-                value={limitPrice}
-                onChange={(e) => setLimitPrice(e.target.value)}
-              />
-            )}
-          </div>
-
-          <div className="buy-sell-buttons">
-            <button type="submit" className="buy">Buy</button>
-            <button type="submit" className="sell">Sell</button>
-          </div>
-        </form>
-      </div>
-
+      <SmartBar search={search} movement={movement} quote={stock ? <><strong>{stock.symbol}</strong><span>{formatPrice(stock.price)}</span></> : <strong>Paper trading</strong>}
+        feedback={isTrading ? 'Submitting paper order…' : orderFeedback} error={orderError}>
+        <PaperOrder order={order} onChange={setOrder} onSubmit={handleTrade} disabled={!canTrade} />
+      </SmartBar>
     </div>
   );
-};
-
-export default Dashboard;
+}

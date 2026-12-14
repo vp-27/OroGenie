@@ -1,61 +1,48 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import '../styles/LandingPage.css';
+import { ArrowRight } from 'lucide-react';
+import SiteHeader, { Brand } from './SiteHeader';
+import HeroWalkthrough from './HeroWalkthrough';
 import AnimatedGreeting from '../utils/AnimatedGreeting';
+import '../styles/LandingPage.css';
 
-const LandingPage = () => {
-    return (
-        <div className='landing-page'>
-            <div className="container">
-                <header>
-                    <h1><Link to="/">OroGenie</Link></h1>
-                    <nav>
-                        <ul>
-                            <li><Link to="/register" className="nav-link">Sign Up</Link></li>
-                            <li><Link to="/login" className="nav-link">Login</Link></li>
-                            <li><Link to="/dashboard" className="nav-link">Dashboard UI Demo</Link></li>
-                            {/* <li><Link to="/about" className="nav-link">About</Link></li> */}
-                        </ul>
-                    </nav>
-                </header>
-                <main className="hero full-screen">
-                    <div className="hero-content">
-                        <AnimatedGreeting />
-                        <p style={{ padding: '5px' }}>Simple yet powerful trading platform</p>
-                        <a href="/register" className="cta-button">Get Started</a>
-                    </div>
-                    <div className="golden-ball"></div>
-                </main>
-                <section className="features">
-                    <div className="feature">
-                        <i className="fas fa-chart-line"></i>
-                        <h3>Real-time Analytics</h3>
-                        <p>Stay ahead with our cutting-edge market analysis tools</p>
-                    </div>
-                    <div className="feature">
-                        <i className="fas fa-shield-alt"></i>
-                        <h3>Beginner Friendly</h3>
-                        <p>Combining the art of easy UI with powerful tools to bring the power to the user of any experience level</p>
-                    </div>
-                    <div className="feature">
-                        <i className="fas fa-users"></i>
-                        <h3>Live Trading</h3>
-                        <p>Watch your paper portfolio grow as you test your trades</p>
-                    </div>
-                </section>
-                <section className="video">
-                    <div className="video-content">
-                        <iframe width="1022" height="604" src="https://www.youtube.com/embed/BfEcLruyksE" title="Introducing OroGenie - Trading Dashboard Redefined!" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
-                        <h2>See OroGenie in Action</h2>
-                        <a href="https://www.youtube.com/watch?v=7dJ4gZuZvQc" className="cta-button">Watch Now</a>
-                    </div>
-                </section>
+export default function LandingPage() {
+  return (
+    <div className="landing-page">
+      <SiteHeader />
+      <main>
+        <section className="og-hero" aria-labelledby="hero-title">
+          <div className="og-frame og-hero-content">
+            <AnimatedGreeting>
+              <p>Build a portfolio and practice trading with simulated money.</p>
+              <div className="og-hero-actions">
+                <Link to="/demo" className="og-button og-button--gold">
+                  Try the demo
+                </Link>
+              </div>
+            </AnimatedGreeting>
+          </div>
+        </section>
+
+        <HeroWalkthrough />
+
+        <section className="og-field-guide" id="how-it-works" aria-labelledby="guide-title">
+          <div className="og-frame og-guide-grid">
+            <div>
+              <h2 id="guide-title">A place to practice.</h2>
+              <p>Start with an idea. See what happens when you put it into a portfolio.</p>
+              <Link to="/demo" className="og-text-link">Open the demo <ArrowRight size={17} aria-hidden="true" /></Link>
             </div>
-            <footer>
-                <p>&copy; 2024 OroGenie. All rights reserved.</p>
-            </footer>
-        </div>
-    );
-};
+            <dl>
+              <div><dt>Look up a stock</dt><dd>Find a company by name or ticker and pull up its price chart.</dd></div>
+              <div><dt>Place a paper trade</dt><dd>Buy or sell shares using virtual cash in your portfolio.</dd></div>
+              <div><dt>Review your decisions</dt><dd>Follow your balance, holdings, and transaction history as you go.</dd></div>
+            </dl>
+          </div>
+        </section>
 
-export default LandingPage;
+      </main>
+      <footer className="og-site-footer"><div className="og-frame"><Brand wordmarkOnly /><small>© OroGenie</small></div></footer>
+    </div>
+  );
+}

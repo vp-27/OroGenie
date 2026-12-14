@@ -11,7 +11,7 @@ import os
 import re
 import math
 
-from sqlalchemy import func
+from sqlalchemy import func, text
 
 import logging
 
@@ -104,9 +104,9 @@ def get_stock_price_route():
         return jsonify({"error": "A ticker is required"}), 400
     ticker = ticker.strip().upper()
 
-    price = stock_scraper.get_stock_price(ticker)
-    if price:
-        return jsonify({"ticker": ticker, "price": price})
+    quote = stock_scraper.get_stock_quote(ticker)
+    if quote:
+        return jsonify({"ticker": ticker, "price": quote["price"], "previous_close": quote.get("previous_close")})
     else:
         return jsonify({"error": "Could not fetch stock price"}), 500
     
@@ -159,6 +159,18 @@ def fetch_tickers():
         print(f'Error reading file: {e}')
         return jsonify({'error': 'Failed to fetch data'}), 500
     
+def recorded_paper_trades(user_id):
+    transactions = Transaction.query.filter_by(user_id=user_id).order_by(Transaction.timestamp, Transaction.id)
+    return [
+        (trade, trade.quantity if trade.transaction_type == 'buy' else -trade.quantity, float(trade.price))
+        for trade in transactions
+    ]
+
+
+def starting_paper_balance(user, trades):
+    return round(user.uninvested_cash + math.fsum(quantity * price for _, quantity, price in trades), 2)
+
+
 @bp.route('/portfolio-value-history', methods=['GET'])
 @jwt_required()
 def get_portfolio_value_history():
@@ -168,54 +180,74 @@ def get_portfolio_value_history():
     if current_user is None:
         return jsonify({'success': False, 'message': 'User not found'}), 404
 
-    # Get all transactions for the user
-    transactions = Transaction.query.filter_by(user_id=current_user.id).order_by(Transaction.timestamp).all()
-
-    portfolio_value = current_user.uninvested_cash + current_user.invested_cash
-    portfolio_history = [{'timestamp': current_user.created_at, 'value': portfolio_value}]
-
-    for transaction in transactions:
-        if transaction.transaction_type == 'buy':
-            portfolio_value -= transaction.quantity * float(transaction.price)
-        else:  # sell
-            portfolio_value += transaction.quantity * float(transaction.price)
-        
-        portfolio_history.append({'timestamp': transaction.timestamp, 'value': portfolio_value})
+    trades = recorded_paper_trades(current_user.id)
+    # Recover the opening cash balance, then mark each holding at its last recorded execution price.
+    cash = starting_paper_balance(current_user, trades)
+    portfolio_history = [{'timestamp': current_user.created_at, 'value': cash}]
+    positions = {}
+    holdings_value = 0.0
+    for trade, quantity, price in trades:
+        previous_quantity, previous_price = positions.get(trade.symbol, (0, price))
+        current_quantity = previous_quantity + quantity
+        positions[trade.symbol] = (current_quantity, price)
+        cash -= quantity * price
+        holdings_value += current_quantity * price - previous_quantity * previous_price
+        portfolio_history.append({'timestamp': trade.timestamp, 'value': round(cash + holdings_value, 2)})
 
     return jsonify({'success': True, 'portfolio_history': portfolio_history})
+
+
+def portfolio_snapshot(user, execution_prices=None):
+    positions = []
+    execution_prices = execution_prices or {}
+    for holding in UserHolding.query.filter_by(user_id=user.id):
+        purchase_price = float(holding.purchase_price)
+        quote = execution_prices.get(holding.symbol) or stock_scraper.get_stock_price(holding.symbol)
+        price = float(quote) if quote is not None else None
+        estimated = price is None or not math.isfinite(price) or price <= 0
+        positions.append({
+            'symbol': holding.symbol,
+            'quantity': holding.quantity,
+            'purchase_price': purchase_price,
+            'current_price': purchase_price if estimated else price,
+            'quote_is_estimated': estimated,
+        })
+
+    holdings_value = math.fsum(item['quantity'] * item['current_price'] for item in positions)
+    return {
+        'portfolio': positions,
+        'portfolio_value': user.uninvested_cash + holdings_value,
+        'holdings_value': holdings_value,
+        'uninvested_cash': user.uninvested_cash,
+        'invested_cash': user.invested_cash,
+    }
+
+
+def paper_account_for_update(email):
+    if db.engine.dialect.name == 'sqlite':
+        db.session.execute(text('BEGIN IMMEDIATE'))
+    return User.query.filter_by(email=email).with_for_update().first()
+
 
 @bp.route('/update-portfolio-value', methods=['GET'])
 @jwt_required()
 def update_portfolio_value():
     email = get_jwt_identity()
-    current_user = User.query.filter_by(email=email).first()
+    current_user = paper_account_for_update(email)
 
     if current_user is None:
         return jsonify({'success': False, 'message': 'User not found'}), 404
 
-    holdings = UserHolding.query.filter_by(user_id=current_user.id).all()
-    
-    total_value = current_user.uninvested_cash
-
-    for holding in holdings:
-        current_price = stock_scraper.get_stock_price(holding.symbol)
-        if current_price:
-            total_value += float(current_price) * holding.quantity
-
-    current_user.portfolio_value = total_value
+    snapshot = portfolio_snapshot(current_user)
+    current_user.portfolio_value = snapshot['portfolio_value']
     db.session.commit()
 
-    return jsonify({'success': True, 'portfolio_value': total_value})
+    return jsonify({'success': True, 'portfolio_value': current_user.portfolio_value})
 
 @bp.route('/execute-trade', methods=['POST'])
 @jwt_required()
 def execute_trade():
     email = get_jwt_identity()
-    current_user = User.query.filter_by(email=email).first()
-
-    if current_user is None:
-        return jsonify({'success': False, 'message': 'User not found'}), 404
-
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({'success': False, 'message': 'A JSON object is required'}), 400
@@ -267,6 +299,10 @@ def execute_trade():
         if (trade_type == 'buy' and limit_price < current_price) or (trade_type == 'sell' and limit_price > current_price):
             return jsonify({'success': False, 'message': 'Limit order not executed due to price conditions'}), 400
 
+    current_user = paper_account_for_update(email)
+    if current_user is None:
+        return jsonify({'success': False, 'message': 'User not found'}), 404
+
     total_trade_value = shares * current_price
     
     if trade_type == 'buy':
@@ -303,38 +339,41 @@ def execute_trade():
     )
     db.session.add(new_transaction)
 
-    # Update portfolio value
-    holdings = UserHolding.query.filter_by(user_id=current_user.id).all()
-    total_value = current_user.uninvested_cash
-    for holding in holdings:
-        holding_price = stock_scraper.get_stock_price(holding.symbol)
-        if holding_price:
-            total_value += float(holding_price) * holding.quantity
-
-    current_user.portfolio_value = total_value
-
     try:
+        snapshot = portfolio_snapshot(current_user, {symbol: current_price})
+        current_user.portfolio_value = snapshot['portfolio_value']
         db.session.commit()
     except Exception as e:
         db.session.rollback()
         print(f"Error during commit: {str(e)}")
         return jsonify({'success': False, 'message': 'Database error occurred'}), 500
 
-    holdings = UserHolding.query.filter_by(user_id=current_user.id).all()
-    holdings_data = [{
-        'symbol': h.symbol,
-        'quantity': h.quantity,
-        'purchase_price': float(h.purchase_price),
-        'current_price': float(stock_scraper.get_stock_price(h.symbol))
-    } for h in holdings]
+    return jsonify(success=True, **snapshot)
 
-    return jsonify({
-        'success': True, 
-        'portfolio': holdings_data, 
-        'portfolio_value': total_value,
-        'uninvested_cash': current_user.uninvested_cash,
-        'invested_cash': current_user.invested_cash
-    })
+
+@bp.route('/reset-paper-portfolio', methods=['POST'])
+@jwt_required()
+def reset_paper_portfolio():
+    user = paper_account_for_update(get_jwt_identity())
+    if user is None:
+        return jsonify(success=False, message='User not found'), 404
+
+    try:
+        starting_balance = starting_paper_balance(user, recorded_paper_trades(user.id))
+        Transaction.query.filter_by(user_id=user.id).delete(synchronize_session=False)
+        UserHolding.query.filter_by(user_id=user.id).delete(synchronize_session=False)
+        user.uninvested_cash = starting_balance
+        user.invested_cash = 0
+        user.portfolio_value = starting_balance
+        snapshot = portfolio_snapshot(user)
+        history = [{'timestamp': user.created_at, 'value': starting_balance}]
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        logging.exception('Could not reset the paper portfolio')
+        return jsonify(success=False, message='The paper portfolio could not be reset.'), 500
+
+    return jsonify(success=True, portfolio_history=history, **snapshot)
 
 
 @bp.route('/user-portfolio', methods=['GET'])
@@ -346,21 +385,7 @@ def get_user_portfolio():
     if current_user is None:
         return jsonify({'success': False, 'message': 'User not found'}), 404
 
-    holdings = UserHolding.query.filter_by(user_id=current_user.id).all()
-    holdings_data = [{
-        'symbol': h.symbol,
-        'quantity': h.quantity,
-        'purchase_price': float(h.purchase_price),
-        'current_price': float(stock_scraper.get_stock_price(h.symbol))
-    } for h in holdings]
-
-    return jsonify({
-        'success': True,
-        'portfolio': holdings_data,
-        'portfolio_value': current_user.portfolio_value,
-        'uninvested_cash': current_user.uninvested_cash,
-        'invested_cash': current_user.invested_cash
-    })
+    return jsonify(success=True, **portfolio_snapshot(current_user))
 
 @bp.route('/user-transactions', methods=['GET'])
 @jwt_required()
